@@ -24,6 +24,11 @@ type InvalidationPayload = { tipo: FiscalType; serie: string; ano: number; numer
 type FiscalAction = { kind: 'cancel' | 'correct' | 'resolve'; document: Documento } | { kind: 'invalidate'; payload: InvalidationPayload };
 
 const PAGE_SIZE = 50;
+const currentMonth = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Fortaleza', year: 'numeric', month: '2-digit' }).format(new Date());
+const monthRange = (month: string) => {
+  const [year, number] = month.split('-').map(Number);
+  return { data_inicio: `${month}-01`, data_fim: `${month}-${new Date(year, number, 0).getDate()}` };
+};
 const HIDDEN_MONITOR_ALERTS = new Set(['RESULTADO_INDEFINIDO', 'DOCUMENTO_REJEITADO', 'ERRO_FISCAL', 'VENDAS_SEM_DOCUMENTO', 'CONTINGENCIA_NAO_SUPORTADA']);
 const DOCUMENT_STATUSES = [
   ['PENDENTE', 'Pendente'], ['PROCESSANDO', 'Processando'], ['AUTORIZADA', 'Autorizada'],
@@ -88,6 +93,20 @@ export default function Fiscal() {
   const saleFilter = searchParams.get('venda') || '';
   const statusFilter = searchParams.get('status') || '';
   const searchTerm = searchParams.get('q') || '';
+  const defaultRange = monthRange(currentMonth());
+  const startDate = searchParams.get('data_inicio') ?? defaultRange.data_inicio;
+  const endDate = searchParams.get('data_fim') ?? defaultRange.data_fim;
+  const rangeMonth = startDate.slice(0, 7);
+  const selectedMonth = /^\d{4}-\d{2}$/.test(rangeMonth) && startDate === `${rangeMonth}-01` && endDate === monthRange(rangeMonth).data_fim ? rangeMonth : '';
+  const invalidRange = !!(startDate && endDate && startDate > endDate);
+  const setPeriod = (start: string, end: string) => setSearchParams(current => {
+    const next = new URLSearchParams(current);
+    next.set('data_inicio', start);
+    next.set('data_fim', end);
+    next.delete('pagina');
+    return next;
+  }, { preventScrollReset: true });
+  const filterParams = { venda: saleFilter || undefined, status: statusFilter || undefined, q: searchTerm || undefined, data_inicio: startDate || undefined, data_fim: endDate || undefined };
   const parsedPage = Number(searchParams.get('pagina'));
   const documentsPage = Number.isInteger(parsedPage) && parsedPage > 0 ? parsedPage : 1;
   const setDocumentFilter = (key: string, value: string) => setSearchParams(current => {
@@ -120,15 +139,17 @@ export default function Fiscal() {
     queryClient.invalidateQueries({ queryKey: ['fiscal-cartas-correcao'] });
   };
   const documents = useQuery<Paginated<Documento>>({
-    queryKey: ['fiscal-documentos', documentsPage, saleFilter, statusFilter, searchTerm],
+    queryKey: ['fiscal-documentos', documentsPage, filterParams],
+    enabled: !invalidRange,
     queryFn: async () => {
-      const { data } = await api.get<Paginated<Documento> | Documento[]>('/fiscal/documentos/', { params: { page: documentsPage, venda: saleFilter || undefined, status: statusFilter || undefined, q: searchTerm || undefined } });
+      const { data } = await api.get<Paginated<Documento> | Documento[]>('/fiscal/documentos/', { params: { page: documentsPage, ...filterParams } });
       return normalizePage(data);
     },
   });
   const totals = useQuery<{ ambiente: string; transmitidas: Totals; pendentes: Totals }>({
-    queryKey: ['fiscal-totalizadores'],
-    queryFn: async () => (await api.get('/fiscal/documentos/totalizadores/')).data,
+    queryKey: ['fiscal-totalizadores', filterParams],
+    enabled: !invalidRange,
+    queryFn: async () => (await api.get('/fiscal/documentos/totalizadores/', { params: filterParams })).data,
   });
   const config = useQuery<ConfigFiscal>({
     queryKey: ['fiscal-config-resumo'],
@@ -284,11 +305,26 @@ export default function Fiscal() {
       {canManage && <button className="btn btn-primary" disabled={!config.data} onClick={() => setShowSendXml(true)}><Mail size={17} />Enviar XMLs ao contador</button>}
     </div>
 
-    <TotalsCards loading={totals.isLoading} error={totals.isError} items={[
+    <div className="card" style={{ padding: 20, marginBottom: 20 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'end' }}>
+        <div><label className="form-label" htmlFor="fiscal-month">Mês das notas</label>
+          <input id="fiscal-month" className="input" type="month" value={selectedMonth} onChange={event => { if (event.target.value) { const range = monthRange(event.target.value); setPeriod(range.data_inicio, range.data_fim); } }} />
+        </div>
+        <div><label className="form-label" htmlFor="fiscal-start-date">Data inicial</label>
+          <input id="fiscal-start-date" className="input" type="date" value={startDate} max={endDate || undefined} onChange={event => setPeriod(event.target.value, endDate)} />
+        </div>
+        <div><label className="form-label" htmlFor="fiscal-end-date">Data final</label>
+          <input id="fiscal-end-date" className="input" type="date" value={endDate} min={startDate || undefined} onChange={event => setPeriod(startDate, event.target.value)} />
+        </div>
+        <button className="btn btn-ghost" onClick={() => { const range = monthRange(currentMonth()); setPeriod(range.data_inicio, range.data_fim); }}>Mês atual</button>
+      </div>
+      {invalidRange && <p role="alert">A data final deve ser igual ou posterior à inicial.</p>}
+    </div>
+    <TotalsCards loading={totals.isLoading || invalidRange} error={totals.isError} items={[
       { label: 'Transmitidas · autorizadas', totals: totals.data?.transmitidas },
       { label: 'Pendentes de autorização', totals: totals.data?.pendentes },
     ]} />
-    <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>Ambiente: {totals.data?.ambiente || '—'}. Pendentes incluem vendas finalizadas com itens, sem nota autorizada ou cancelada, inclusive sem emissão. Valores líquidos de desconto.</p>
+    <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>Ambiente: {totals.data?.ambiente || '—'}. Totais do período selecionado: notas pela data de criação e pendências pela data da venda. Pendentes incluem vendas finalizadas com itens, sem nota autorizada ou cancelada, inclusive sem emissão. Valores líquidos de desconto.</p>
 
     {canManage && <div className="card" style={{ marginBottom: 20, padding: 20 }}>
       <header style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'center', marginBottom: 14 }}><div><h2 style={{ margin: 0, fontSize: '1rem' }}><Activity size={18} style={{ verticalAlign: 'middle', marginRight: 7 }} />Monitor fiscal</h2><small style={{ color: 'var(--text-muted)' }}>{monitor.data?.certificado.mensagem || 'Verificando integração fiscal...'}</small></div><button className="btn btn-ghost btn-sm" onClick={refresh}><RefreshCw size={15} />Atualizar</button></header>
@@ -304,7 +340,7 @@ export default function Fiscal() {
 
     <div className="card" style={{ padding: 20, marginBottom: 20 }}>
       <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'end', flexWrap: 'wrap', gap: 12, marginBottom: 14 }}>
-        <div><h2 style={{ margin: 0, fontSize: '1rem' }}>Documentos recentes</h2>
+        <div><h2 style={{ margin: 0, fontSize: '1rem' }}>Notas do período</h2>
           {saleFilter && <p style={{ margin: '8px 0 0' }}>Notas da venda #{saleFilter} · <Link to={`/vendas?venda=${encodeURIComponent(saleFilter)}`}>Ver venda</Link> · <button className="btn btn-ghost btn-sm" onClick={() => setDocumentFilter('venda', '')}>Todas as vendas</button></p>}
         </div>
         <div style={{ flex: '1 1 280px', maxWidth: 460 }}>
@@ -321,7 +357,7 @@ export default function Fiscal() {
           </select>
         </div>
       </header>
-      {documents.isError ? <p role="alert">Não foi possível carregar os documentos. <button className="btn btn-ghost btn-sm" onClick={() => documents.refetch()}>Tentar novamente</button></p> : documents.isLoading ? <div className="loading">Carregando documentos...</div> : documents.data?.results.length ? <>
+      {invalidRange ? <p>Selecione um período válido para consultar as notas.</p> : documents.isError ? <p role="alert">Não foi possível carregar os documentos. <button className="btn btn-ghost btn-sm" onClick={() => documents.refetch()}>Tentar novamente</button></p> : documents.isLoading ? <div className="loading">Carregando documentos...</div> : documents.data?.results.length ? <>
         <div className="table-wrapper"><table className="table"><thead><tr><th>Venda</th><th>Documento</th><th>Status</th><th>Ambiente</th><th /></tr></thead><tbody>{documents.data.results.map((document) => {
           const resolution = rejectionResolution(document);
           return <tr key={document.id}>

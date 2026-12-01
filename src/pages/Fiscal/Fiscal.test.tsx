@@ -22,6 +22,8 @@ function mount(path = '/fiscal') {
 
 describe('Confirmações fiscais', () => {
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-01T12:00:00Z'));
     get.mockReset(); post.mockReset();
     get.mockImplementation(async (url: string) => {
       if (url === '/fiscal/configuracao/') return { data: { ambiente: 'producao', serie_nfce: '1', email_contador: 'contador@example.com', email_remetente: 'fiscal@kaibez.com.br', resend_configurado: true } };
@@ -35,7 +37,7 @@ describe('Confirmações fiscais', () => {
     });
     post.mockResolvedValue({ data: { status: 'INUTILIZADA', numero_inicial: 123, numero_final: 123 } });
   });
-  afterEach(cleanup);
+  afterEach(() => { cleanup(); vi.useRealTimers(); });
 
   it('abre a confirmação individual sem transmitir; cancelar preserva a nota', async () => {
     const user = userEvent.setup(); mount();
@@ -75,11 +77,11 @@ describe('Confirmações fiscais', () => {
   it('filtra por status no servidor, preserva a venda e volta à primeira página', async () => {
     const user = userEvent.setup(); mount('/fiscal?venda=7&pagina=2');
     expect(await screen.findByRole('link', { name: 'Ver venda #7' })).toHaveAttribute('href', '/vendas?venda=7');
-    expect(get).toHaveBeenCalledWith('/fiscal/documentos/', { params: { page: 2, venda: '7', status: undefined, q: undefined } });
+    expect(get).toHaveBeenCalledWith('/fiscal/documentos/', { params: { data_inicio: '2026-12-01', data_fim: '2026-12-31', page: 2, venda: '7', status: undefined, q: undefined } });
     await user.selectOptions(screen.getByLabelText('Status do documento'), 'REJEITADA');
-    expect(get).toHaveBeenCalledWith('/fiscal/documentos/', { params: { page: 1, venda: '7', status: 'REJEITADA', q: undefined } });
+    expect(get).toHaveBeenCalledWith('/fiscal/documentos/', { params: { data_inicio: '2026-12-01', data_fim: '2026-12-31', page: 1, venda: '7', status: 'REJEITADA', q: undefined } });
     await user.selectOptions(screen.getByLabelText('Status do documento'), '');
-    expect(get).toHaveBeenCalledWith('/fiscal/documentos/', { params: { page: 1, venda: '7', status: undefined, q: undefined } });
+    expect(get).toHaveBeenCalledWith('/fiscal/documentos/', { params: { data_inicio: '2026-12-01', data_fim: '2026-12-31', page: 1, venda: '7', status: undefined, q: undefined } });
   });
 
   it('remove os cinco avisos solicitados e preserva informações do certificado', async () => {
@@ -92,12 +94,12 @@ describe('Confirmações fiscais', () => {
     mount('/fiscal?venda=7&status=REJEITADA&pagina=2');
     const search = screen.getByLabelText('Buscar nota fiscal');
     fireEvent.change(search, { target: { value: '14056' } });
-    await waitFor(() => expect(get).toHaveBeenCalledWith('/fiscal/documentos/', { params: { page: 1, venda: '7', status: 'REJEITADA', q: '14056' } }));
+    await waitFor(() => expect(get).toHaveBeenCalledWith('/fiscal/documentos/', { params: { data_inicio: '2026-12-01', data_fim: '2026-12-31', page: 1, venda: '7', status: 'REJEITADA', q: '14056' } }));
     const key = '9'.repeat(44);
     fireEvent.change(search, { target: { value: key } });
-    await waitFor(() => expect(get).toHaveBeenCalledWith('/fiscal/documentos/', { params: { page: 1, venda: '7', status: 'REJEITADA', q: key } }));
+    await waitFor(() => expect(get).toHaveBeenCalledWith('/fiscal/documentos/', { params: { data_inicio: '2026-12-01', data_fim: '2026-12-31', page: 1, venda: '7', status: 'REJEITADA', q: key } }));
     fireEvent.change(search, { target: { value: '' } });
-    await waitFor(() => expect(get).toHaveBeenCalledWith('/fiscal/documentos/', { params: { page: 1, venda: '7', status: 'REJEITADA', q: undefined } }));
+    await waitFor(() => expect(get).toHaveBeenCalledWith('/fiscal/documentos/', { params: { data_inicio: '2026-12-01', data_fim: '2026-12-31', page: 1, venda: '7', status: 'REJEITADA', q: undefined } }));
   });
 
   it('abre a opção de envio ao contador com o e-mail configurado, sem envio automático', async () => {
@@ -108,6 +110,36 @@ describe('Confirmações fiscais', () => {
     expect(screen.getByRole('dialog', { name: 'Enviar XMLs ao contador' })).toBeInTheDocument();
     expect(screen.getByLabelText('E-mail do contador')).toHaveValue('contador@example.com');
     expect(post).not.toHaveBeenCalled();
+  });
+
+  it('abre no mês atual e aplica o mesmo período à lista e aos totais', async () => {
+    mount();
+    expect(screen.getByLabelText('Mês das notas')).toHaveValue('2026-12');
+    expect(screen.getByLabelText('Data inicial')).toHaveValue('2026-12-01');
+    expect(screen.getByLabelText('Data final')).toHaveValue('2026-12-31');
+    await waitFor(() => expect(get).toHaveBeenCalledWith('/fiscal/documentos/totalizadores/', {
+      params: { venda: undefined, status: undefined, q: undefined, data_inicio: '2026-12-01', data_fim: '2026-12-31' },
+    }));
+  });
+
+  it('troca o mês, aceita intervalo personalizado e retorna ao mês atual', async () => {
+    mount('/fiscal?venda=7&status=REJEITADA&pagina=2');
+    fireEvent.change(screen.getByLabelText('Mês das notas'), { target: { value: '2024-02' } });
+    const params = { venda: '7', status: 'REJEITADA', q: undefined, data_inicio: '2024-02-01', data_fim: '2024-02-29' };
+    await waitFor(() => expect(get).toHaveBeenCalledWith('/fiscal/documentos/', { params: { ...params, page: 1 } }));
+    expect(get).toHaveBeenCalledWith('/fiscal/documentos/totalizadores/', { params });
+    fireEvent.change(screen.getByLabelText('Data inicial'), { target: { value: '2024-02-10' } });
+    await waitFor(() => expect(get).toHaveBeenCalledWith('/fiscal/documentos/totalizadores/', { params: { ...params, data_inicio: '2024-02-10' } }));
+    expect(screen.getByLabelText('Mês das notas')).toHaveValue('');
+    fireEvent.click(screen.getByRole('button', { name: 'Mês atual' }));
+    await waitFor(() => expect(get).toHaveBeenCalledWith('/fiscal/documentos/', { params: { ...params, page: 1, data_inicio: '2026-12-01', data_fim: '2026-12-31' } }));
+  });
+
+  it('restaura as datas da URL e bloqueia intervalos invertidos', () => {
+    mount('/fiscal?data_inicio=2026-10-20&data_fim=2026-10-01');
+    expect(screen.getByLabelText('Data inicial')).toHaveValue('2026-10-20');
+    expect(screen.getByRole('alert')).toHaveTextContent('A data final deve ser igual ou posterior');
+    expect(get.mock.calls.some(([url]) => url === '/fiscal/documentos/' || url === '/fiscal/documentos/totalizadores/')).toBe(false);
   });
 
 });
