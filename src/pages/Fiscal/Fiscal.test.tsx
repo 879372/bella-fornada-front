@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { keepPreviousData, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Fiscal from './Fiscal';
@@ -15,8 +15,7 @@ const document = {
   pode_inutilizar: true, pode_cancelar: false, created_at: '2026-11-16T12:00:00Z',
 };
 
-function mount(path = '/fiscal') {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+function mount(path = '/fiscal', client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 300000, placeholderData: keepPreviousData }, mutations: { retry: false } } })) {
   render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[path]}><Fiscal /></MemoryRouter></QueryClientProvider>);
 }
 
@@ -112,34 +111,89 @@ describe('Confirmações fiscais', () => {
     expect(post).not.toHaveBeenCalled();
   });
 
-  it('abre no mês atual e aplica o mesmo período à lista e aos totais', async () => {
+
+  it('abre no mês atual, sem campos de datas, e aplica o mês aos totais', async () => {
     mount();
     expect(screen.getByLabelText('Mês das notas')).toHaveValue('2026-12');
-    expect(screen.getByLabelText('Data inicial')).toHaveValue('2026-12-01');
-    expect(screen.getByLabelText('Data final')).toHaveValue('2026-12-31');
+    expect(screen.queryByLabelText('Data inicial')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Data final')).not.toBeInTheDocument();
     await waitFor(() => expect(get).toHaveBeenCalledWith('/fiscal/documentos/totalizadores/', {
-      params: { venda: undefined, status: undefined, q: undefined, data_inicio: '2026-12-01', data_fim: '2026-12-31' },
+      params: { data_inicio: '2026-12-01', data_fim: '2026-12-31' },
     }));
   });
 
-  it('troca o mês, aceita intervalo personalizado e retorna ao mês atual', async () => {
+  it('troca o mês sem desabilitar os totais e preserva os filtros apenas na lista', async () => {
     mount('/fiscal?venda=7&status=REJEITADA&pagina=2');
     fireEvent.change(screen.getByLabelText('Mês das notas'), { target: { value: '2024-02' } });
-    const params = { venda: '7', status: 'REJEITADA', q: undefined, data_inicio: '2024-02-01', data_fim: '2024-02-29' };
-    await waitFor(() => expect(get).toHaveBeenCalledWith('/fiscal/documentos/', { params: { ...params, page: 1 } }));
-    expect(get).toHaveBeenCalledWith('/fiscal/documentos/totalizadores/', { params });
-    fireEvent.change(screen.getByLabelText('Data inicial'), { target: { value: '2024-02-10' } });
-    await waitFor(() => expect(get).toHaveBeenCalledWith('/fiscal/documentos/totalizadores/', { params: { ...params, data_inicio: '2024-02-10' } }));
-    expect(screen.getByLabelText('Mês das notas')).toHaveValue('');
+    await waitFor(() => expect(get).toHaveBeenCalledWith('/fiscal/documentos/', { params: {
+      venda: '7', status: 'REJEITADA', q: undefined, page: 1, data_inicio: '2024-02-01', data_fim: '2024-02-29',
+    } }));
+    expect(get).toHaveBeenCalledWith('/fiscal/documentos/totalizadores/', { params: { data_inicio: '2024-02-01', data_fim: '2024-02-29' } });
+    expect(get).toHaveBeenCalledWith('/fiscal/monitor/', { params: { data_inicio: '2024-02-01', data_fim: '2024-02-29' } });
     fireEvent.click(screen.getByRole('button', { name: 'Mês atual' }));
-    await waitFor(() => expect(get).toHaveBeenCalledWith('/fiscal/documentos/', { params: { ...params, page: 1, data_inicio: '2026-12-01', data_fim: '2026-12-31' } }));
+    await waitFor(() => expect(screen.getByLabelText('Mês das notas')).toHaveValue('2026-12'));
   });
 
-  it('restaura as datas da URL e bloqueia intervalos invertidos', () => {
-    mount('/fiscal?data_inicio=2026-10-20&data_fim=2026-10-01');
-    expect(screen.getByLabelText('Data inicial')).toHaveValue('2026-10-20');
-    expect(screen.getByRole('alert')).toHaveTextContent('A data final deve ser igual ou posterior');
-    expect(get.mock.calls.some(([url]) => url === '/fiscal/documentos/' || url === '/fiscal/documentos/totalizadores/')).toBe(false);
+  it('restaura o mês da URL ao abrir a página e ignora datas antigas invertidas', async () => {
+    mount('/fiscal?mes=2026-11&data_inicio=2026-10-20&data_fim=2026-10-01');
+    expect(screen.getByLabelText('Mês das notas')).toHaveValue('2026-11');
+    await waitFor(() => expect(get).toHaveBeenCalledWith('/fiscal/documentos/totalizadores/', { params: { data_inicio: '2026-11-01', data_fim: '2026-11-30' } }));
+  });
+
+  it('atualiza os valores exibidos ao trocar de mês, voltar ao anterior e reabrir a página com cache recente', async () => {
+    const original = get.getMockImplementation()!;
+    let amount = '30.00';
+    get.mockImplementation(async (url: string, options?: { params?: { data_inicio?: string } }) => {
+      if (url === '/fiscal/documentos/totalizadores/') return { data: {
+        ambiente: 'producao', transmitidas: { quantidade: 1, valor: options?.params?.data_inicio === '2026-11-01' ? '10.00' : amount }, pendentes: { quantidade: 0, valor: '0.00' },
+      } };
+      return original(url, options);
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 300000, placeholderData: keepPreviousData } } });
+    mount('/fiscal?mes=2026-12', client);
+    const totals = () => within(screen.getByRole('region', { name: 'Totalizadores' }));
+    await waitFor(() => expect(totals().getByText(/30,00/)).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText('Mês das notas'), { target: { value: '2026-11' } });
+    await waitFor(() => expect(totals().getByText(/10,00/)).toBeInTheDocument());
+    amount = '40.00';
+    fireEvent.change(screen.getByLabelText('Mês das notas'), { target: { value: '2026-12' } });
+    await waitFor(() => expect(totals().getByText(/40,00/)).toBeInTheDocument());
+    cleanup();
+    amount = '50.00';
+    mount('/fiscal?mes=2026-12', client);
+    await waitFor(() => expect(totals().getByText(/50,00/)).toBeInTheDocument());
+  });
+
+  it('permite reprocessar uma nota com erro de comunicação preservando a referência original', async () => {
+    get.mockImplementation(async (url: string) => {
+      if (url === '/fiscal/configuracao/') return { data: { ambiente: 'producao' } };
+      if (url === '/fiscal/monitor/') return { data: { certificado: { mensagem: 'Válido' }, resumo: {}, alertas: [] } };
+      if (url === '/fiscal/documentos/') return { data: { count: 1, results: [{ ...document, numero: '14166', status: 'ERRO', status_display: 'Erro', mensagem_sefaz: 'Falha na comunicação com a Geranet.', referencia: 'venda:original:nfce', pode_inutilizar: false }] } };
+      return { data: [] };
+    });
+    const user = userEvent.setup(); mount();
+    await user.click(await screen.findByRole('button', { name: 'Reprocessar' }));
+    expect(post).not.toHaveBeenCalled();
+    const modal = screen.getByRole('dialog');
+    expect(modal).toHaveTextContent('14166');
+    expect(modal).toHaveTextContent('mesmo número, série e referência');
+    expect(screen.queryByRole('button', { name: 'Inutilizar' })).not.toBeInTheDocument();
+    await user.click(within(modal).getByRole('button', { name: 'Reenviar documento' }));
+    expect(post).toHaveBeenCalledExactlyOnceWith('/fiscal/documentos/emitir/', {
+      venda: 7, tipo: 'NFCE', canal: 'PDV', referencia: 'venda:original:nfce',
+    });
+  });
+
+  it('mostra a numeração inutilizada sem oferecer reenvio ou inutilização', async () => {
+    const original = get.getMockImplementation()!;
+    get.mockImplementation(async (url: string, ...args: unknown[]) => {
+      if (url === '/fiscal/documentos/') return { data: { count: 1, results: [{ ...document, status: 'INUTILIZADA', status_display: 'Numeração inutilizada', pode_inutilizar: false }] } };
+      return original(url, ...args);
+    });
+    mount();
+    expect(await screen.findByText('Numeração inutilizada', { selector: '.badge' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Inutilizar' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Resolver e reenviar' })).not.toBeInTheDocument();
   });
 
 });

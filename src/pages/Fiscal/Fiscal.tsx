@@ -11,7 +11,7 @@ import TotalsCards, { type Totals } from '../../components/TotalsCards';
 import { useAuthStore } from '../../store/authStore';
 
 type FiscalType = 'NFCE' | 'NFE';
-type Documento = { id: string; venda_numero: number; tipo: FiscalType; tipo_display: string; status: string; status_display: string; ambiente: string; codigo_status?: string; mensagem_sefaz?: string; numero?: string; serie?: string; chave_acesso?: string; pode_baixar_xml: boolean; pode_baixar_pdf: boolean; pode_cancelar: boolean; pode_inutilizar: boolean; prazo_cancelamento_em?: string | null; motivo_cancelamento?: string; motivo_inutilizacao?: string; created_at: string };
+type Documento = { referencia?: string; id: string; venda_numero: number; tipo: FiscalType; tipo_display: string; status: string; status_display: string; ambiente: string; codigo_status?: string; mensagem_sefaz?: string; numero?: string; serie?: string; chave_acesso?: string; pode_baixar_xml: boolean; pode_baixar_pdf: boolean; pode_cancelar: boolean; pode_inutilizar: boolean; prazo_cancelamento_em?: string | null; motivo_cancelamento?: string; motivo_inutilizacao?: string; created_at: string };
 type Inutilizacao = { id_externo: string; tipo_display: string; ambiente: string; status: string; status_display: string; serie: string; ano: number; numero_inicial: number; numero_final: number; mensagem_sefaz?: string; protocolo?: string; pode_baixar_xml: boolean; created_at: string };
 type ConfigFiscal = { ambiente: 'homologacao' | 'producao'; serie_nfce: string; serie_nfe: string; email_contador: string; email_remetente: string; resend_configurado: boolean };
 type FiscalAlert = { nivel: 'ERRO' | 'AVISO' | 'INFO'; codigo: string; titulo: string; descricao: string; quantidade: number };
@@ -32,7 +32,7 @@ const monthRange = (month: string) => {
 const HIDDEN_MONITOR_ALERTS = new Set(['RESULTADO_INDEFINIDO', 'DOCUMENTO_REJEITADO', 'ERRO_FISCAL', 'VENDAS_SEM_DOCUMENTO', 'CONTINGENCIA_NAO_SUPORTADA']);
 const DOCUMENT_STATUSES = [
   ['PENDENTE', 'Pendente'], ['PROCESSANDO', 'Processando'], ['AUTORIZADA', 'Autorizada'],
-  ['REJEITADA', 'Rejeitada'], ['CANCELADA', 'Cancelada'], ['ERRO', 'Erro'], ['INDEFINIDO', 'Resultado indefinido'],
+  ['REJEITADA', 'Rejeitada'], ['CANCELADA', 'Cancelada'], ['ERRO', 'Erro'], ['INDEFINIDO', 'Resultado indefinido'], ['INUTILIZADA', 'Numeração inutilizada'],
 ];
 const normalizePage = <T,>(data: Paginated<T> | T[]): Paginated<T> => (
   Array.isArray(data)
@@ -61,7 +61,7 @@ const rejectionResolution = (document: Documento) => {
       confirmation: 'O sistema incluirá os dados fiscais do pagamento eletrônico e reenviará o mesmo número do documento.',
     };
   }
-  if (message.includes('connection timed out') || message.includes('erro http: 0') || message.includes('tempo limite') || message.includes('timeout')) {
+  if (document.status === 'ERRO' || document.status === 'INDEFINIDO' || /http(?: error|:)?\s*:?[\s]*503|service unavailable/.test(message) || message.includes('connection timed out') || message.includes('erro http: 0') || message.includes('tempo limite') || message.includes('timeout')) {
     return {
       label: 'Reprocessar',
       guidance: 'Falha de comunicação com a SEFAZ. O reprocessamento preserva número, série e referência.',
@@ -93,20 +93,22 @@ export default function Fiscal() {
   const saleFilter = searchParams.get('venda') || '';
   const statusFilter = searchParams.get('status') || '';
   const searchTerm = searchParams.get('q') || '';
-  const defaultRange = monthRange(currentMonth());
-  const startDate = searchParams.get('data_inicio') ?? defaultRange.data_inicio;
-  const endDate = searchParams.get('data_fim') ?? defaultRange.data_fim;
-  const rangeMonth = startDate.slice(0, 7);
-  const selectedMonth = /^\d{4}-\d{2}$/.test(rangeMonth) && startDate === `${rangeMonth}-01` && endDate === monthRange(rangeMonth).data_fim ? rangeMonth : '';
-  const invalidRange = !!(startDate && endDate && startDate > endDate);
-  const setPeriod = (start: string, end: string) => setSearchParams(current => {
-    const next = new URLSearchParams(current);
-    next.set('data_inicio', start);
-    next.set('data_fim', end);
-    next.delete('pagina');
-    return next;
-  }, { preventScrollReset: true });
-  const filterParams = { venda: saleFilter || undefined, status: statusFilter || undefined, q: searchTerm || undefined, data_inicio: startDate || undefined, data_fim: endDate || undefined };
+  const validMonth = (value: string | null) => value && /^(19|20)\d{2}-(0[1-9]|1[0-2])$/.test(value) ? value : '';
+  const selectedMonth = validMonth(searchParams.get('mes')) || validMonth(searchParams.get('data_inicio')?.slice(0, 7) || null) || currentMonth();
+  const { data_inicio: startDate, data_fim: endDate } = monthRange(selectedMonth);
+  const periodParams = { data_inicio: startDate, data_fim: endDate };
+  const setMonth = (month: string) => {
+    if (!validMonth(month)) return;
+    setSearchParams(current => {
+      const next = new URLSearchParams(current);
+      next.set('mes', month);
+      next.delete('data_inicio');
+      next.delete('data_fim');
+      next.delete('pagina');
+      return next;
+    }, { preventScrollReset: true });
+  };
+  const filterParams = { venda: saleFilter || undefined, status: statusFilter || undefined, q: searchTerm || undefined, ...periodParams };
   const parsedPage = Number(searchParams.get('pagina'));
   const documentsPage = Number.isInteger(parsedPage) && parsedPage > 0 ? parsedPage : 1;
   const setDocumentFilter = (key: string, value: string) => setSearchParams(current => {
@@ -140,16 +142,19 @@ export default function Fiscal() {
   };
   const documents = useQuery<Paginated<Documento>>({
     queryKey: ['fiscal-documentos', documentsPage, filterParams],
-    enabled: !invalidRange,
+    staleTime: 0,
+    placeholderData: undefined,
     queryFn: async () => {
       const { data } = await api.get<Paginated<Documento> | Documento[]>('/fiscal/documentos/', { params: { page: documentsPage, ...filterParams } });
       return normalizePage(data);
     },
   });
   const totals = useQuery<{ ambiente: string; transmitidas: Totals; pendentes: Totals }>({
-    queryKey: ['fiscal-totalizadores', filterParams],
-    enabled: !invalidRange,
-    queryFn: async () => (await api.get('/fiscal/documentos/totalizadores/', { params: filterParams })).data,
+    queryKey: ['fiscal-totalizadores', selectedMonth],
+    placeholderData: undefined,
+    staleTime: 0,
+    refetchOnMount: 'always',
+    queryFn: async () => (await api.get('/fiscal/documentos/totalizadores/', { params: periodParams })).data,
   });
   const config = useQuery<ConfigFiscal>({
     queryKey: ['fiscal-config-resumo'],
@@ -162,9 +167,11 @@ export default function Fiscal() {
     queryFn: async () => { const { data } = await api.get('/fiscal/inutilizacoes/'); return data.results || data; },
   });
   const monitor = useQuery<FiscalMonitor>({
-    queryKey: ['fiscal-monitor'],
+    queryKey: ['fiscal-monitor', startDate, endDate],
+    staleTime: 0,
+    placeholderData: undefined,
     enabled: canManage,
-    queryFn: async () => (await api.get('/fiscal/monitor/')).data,
+    queryFn: async () => (await api.get('/fiscal/monitor/', { params: { data_inicio: startDate || undefined, data_fim: endDate || undefined } })).data,
   });
   const correctionLetters = useQuery<CartaCorrecao[]>({
     queryKey: ['fiscal-cartas-correcao'],
@@ -173,7 +180,7 @@ export default function Fiscal() {
   });
 
   const issue = useMutation({
-    mutationFn: ({ venda, tipo }: { venda: number; tipo: FiscalType }) => api.post<Documento>('/fiscal/documentos/emitir/', { venda, tipo, canal: 'PDV' }),
+    mutationFn: ({ venda, tipo, referencia }: { venda: number; tipo: FiscalType; referencia?: string }) => api.post<Documento>('/fiscal/documentos/emitir/', { venda, tipo, canal: 'PDV', ...(referencia ? { referencia } : {}) }),
     onSuccess: ({ data }, variables) => {
       if (data.status === 'AUTORIZADA') toast.success(`${variables.tipo === 'NFE' ? 'NF-e' : 'NFC-e'} autorizada pela SEFAZ.`);
       else if (data.status === 'INDEFINIDO') toast.warning(data.mensagem_sefaz || 'A comunicação terminou sem confirmação. Reprocesse o mesmo documento.');
@@ -271,7 +278,7 @@ export default function Fiscal() {
     if (!action || actionBusy || (needsReason && reason.trim().length < 15)) return;
     if (action.kind === 'cancel') cancel.mutate({ id: action.document.id, justificativa: reason.trim() });
     if (action.kind === 'correct') correct.mutate({ id: action.document.id, texto: reason.trim() });
-    if (action.kind === 'resolve') issue.mutate({ venda: action.document.venda_numero, tipo: action.document.tipo });
+    if (action.kind === 'resolve') issue.mutate({ venda: action.document.venda_numero, tipo: action.document.tipo, referencia: action.document.referencia });
     if (action.kind === 'invalidate') invalidateNumbers.mutate({ ...action.payload, justificativa: reason.trim() });
   };
   const downloadInvalidationXml = async (record: Inutilizacao) => {
@@ -308,27 +315,21 @@ export default function Fiscal() {
     <div className="card" style={{ padding: 20, marginBottom: 20 }}>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'end' }}>
         <div><label className="form-label" htmlFor="fiscal-month">Mês das notas</label>
-          <input id="fiscal-month" className="input" type="month" value={selectedMonth} onChange={event => { if (event.target.value) { const range = monthRange(event.target.value); setPeriod(range.data_inicio, range.data_fim); } }} />
+          <input id="fiscal-month" className="input" type="month" value={selectedMonth} onChange={event => setMonth(event.target.value)} />
         </div>
-        <div><label className="form-label" htmlFor="fiscal-start-date">Data inicial</label>
-          <input id="fiscal-start-date" className="input" type="date" value={startDate} max={endDate || undefined} onChange={event => setPeriod(event.target.value, endDate)} />
-        </div>
-        <div><label className="form-label" htmlFor="fiscal-end-date">Data final</label>
-          <input id="fiscal-end-date" className="input" type="date" value={endDate} min={startDate || undefined} onChange={event => setPeriod(startDate, event.target.value)} />
-        </div>
-        <button className="btn btn-ghost" onClick={() => { const range = monthRange(currentMonth()); setPeriod(range.data_inicio, range.data_fim); }}>Mês atual</button>
+        <button className="btn btn-ghost" onClick={() => { setMonth(currentMonth()); refresh(); }}>Mês atual</button>
       </div>
-      {invalidRange && <p role="alert">A data final deve ser igual ou posterior à inicial.</p>}
     </div>
-    <TotalsCards loading={totals.isLoading || invalidRange} error={totals.isError} items={[
+    <TotalsCards loading={totals.isFetching} error={totals.isError} items={[
       { label: 'Transmitidas · autorizadas', totals: totals.data?.transmitidas },
       { label: 'Pendentes de autorização', totals: totals.data?.pendentes },
     ]} />
-    <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>Ambiente: {totals.data?.ambiente || '—'}. Totais do período selecionado: notas pela data de criação e pendências pela data da venda. Pendentes incluem vendas finalizadas com itens, sem nota autorizada ou cancelada, inclusive sem emissão. Valores líquidos de desconto.</p>
+    {totals.isError && <p role="alert">Não foi possível carregar os totalizadores deste mês. <button className="btn btn-ghost btn-sm" onClick={() => totals.refetch()}>Recarregar totalizadores</button></p>}
+    <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>Ambiente: {totals.data?.ambiente || '—'}. Totais do mês selecionado, independentemente da busca e do status da lista: notas pela data de criação e pendências pela data da venda. Pendentes incluem vendas finalizadas com itens, sem nota autorizada ou cancelada, inclusive sem emissão. Valores líquidos de desconto.</p>
 
     {canManage && <div className="card" style={{ marginBottom: 20, padding: 20 }}>
       <header style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'center', marginBottom: 14 }}><div><h2 style={{ margin: 0, fontSize: '1rem' }}><Activity size={18} style={{ verticalAlign: 'middle', marginRight: 7 }} />Monitor fiscal</h2><small style={{ color: 'var(--text-muted)' }}>{monitor.data?.certificado.mensagem || 'Verificando integração fiscal...'}</small></div><button className="btn btn-ghost btn-sm" onClick={refresh}><RefreshCw size={15} />Atualizar</button></header>
-      {monitor.isLoading ? <div className="loading">Analisando situação fiscal...</div> : monitor.data && <><div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 10, marginBottom: 14 }}>{[
+      {monitor.isError ? <p role="alert">Não foi possível carregar o monitor fiscal. <button className="btn btn-ghost btn-sm" onClick={() => monitor.refetch()}>Tentar novamente</button></p> : monitor.isLoading ? <div className="loading">Analisando situação fiscal...</div> : monitor.data && <><div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 10, marginBottom: 14 }}>{[
         ['Autorizadas', monitor.data.resumo.autorizadas],
         ['Rejeitadas', monitor.data.resumo.rejeitadas],
         ['Indefinidas', monitor.data.resumo.indefinidas],
@@ -357,7 +358,7 @@ export default function Fiscal() {
           </select>
         </div>
       </header>
-      {invalidRange ? <p>Selecione um período válido para consultar as notas.</p> : documents.isError ? <p role="alert">Não foi possível carregar os documentos. <button className="btn btn-ghost btn-sm" onClick={() => documents.refetch()}>Tentar novamente</button></p> : documents.isLoading ? <div className="loading">Carregando documentos...</div> : documents.data?.results.length ? <>
+      {documents.isError ? <p role="alert">Não foi possível carregar os documentos. <button className="btn btn-ghost btn-sm" onClick={() => documents.refetch()}>Tentar novamente</button></p> : documents.isLoading ? <div className="loading">Carregando documentos...</div> : documents.data?.results.length ? <>
         <div className="table-wrapper"><table className="table"><thead><tr><th>Venda</th><th>Documento</th><th>Status</th><th>Ambiente</th><th /></tr></thead><tbody>{documents.data.results.map((document) => {
           const resolution = rejectionResolution(document);
           return <tr key={document.id}>
@@ -366,12 +367,12 @@ export default function Fiscal() {
             <td>
               <span className={`badge ${document.status === 'AUTORIZADA' ? 'badge-green' : document.status === 'INDEFINIDO' ? 'badge-yellow' : ['REJEITADA', 'ERRO'].includes(document.status) ? 'badge-red' : 'badge-yellow'}`}>{document.status_display}</span>
               {document.mensagem_sefaz && <small style={{ display: 'block', color: 'var(--text-muted)', maxWidth: 640 }}>{document.mensagem_sefaz}</small>}
-              {['REJEITADA', 'INDEFINIDO'].includes(document.status) && <small style={{ display: 'flex', gap: 5, alignItems: 'center', color: 'var(--accent-yellow)', marginTop: 5 }}><AlertTriangle size={13} />{resolution.guidance}</small>}
+              {['REJEITADA', 'INDEFINIDO', 'ERRO'].includes(document.status) && <small style={{ display: 'flex', gap: 5, alignItems: 'center', color: 'var(--accent-yellow)', marginTop: 5 }}><AlertTriangle size={13} />{resolution.guidance}</small>}
               {document.status === 'AUTORIZADA' && !document.pode_cancelar && <small style={{ display: 'block', color: '#ef4444' }}>{document.motivo_cancelamento}</small>}
             </td>
             <td>{document.ambiente}</td>
             <td style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-              {['REJEITADA', 'INDEFINIDO'].includes(document.status) && <button className="btn btn-primary btn-sm" disabled={issue.isPending} onClick={() => resolveDocument(document)}><Repeat2 size={14} />{resolution.label}</button>}
+              {['REJEITADA', 'INDEFINIDO', 'ERRO'].includes(document.status) && <button className="btn btn-primary btn-sm" disabled={issue.isPending} onClick={() => resolveDocument(document)}><Repeat2 size={14} />{resolution.label}</button>}
               {canManage && document.pode_inutilizar && <button className="btn btn-danger btn-sm" disabled={actionBusy || !config.data} onClick={() => prepareInvalidation(document)} title={document.motivo_inutilizacao}><Ban size={14} />Inutilizar</button>}
               {document.pode_baixar_xml && <button className="btn btn-ghost btn-sm" onClick={() => download(document, 'xml')}><Download size={14} />XML</button>}
               {document.pode_baixar_pdf && <button className="btn btn-ghost btn-sm" onClick={() => download(document, 'pdf')}><Download size={14} />PDF</button>}

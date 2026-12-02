@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { AxiosError } from 'axios';
 import { Link } from 'react-router-dom';
 import { Mail, LoaderCircle, X } from 'lucide-react';
@@ -18,6 +18,7 @@ function periodoInicial() {
 }
 
 export default function EnviarXmlContadorModal({ config, onClose }: { config: ConfigEnvio; onClose: () => void }) {
+  const queryClient = useQueryClient();
   const [email, setEmail] = useState(config.email_contador || '');
   const [periodo, setPeriodo] = useState(periodoInicial);
   const [error, setError] = useState('');
@@ -30,6 +31,11 @@ export default function EnviarXmlContadorModal({ config, onClose }: { config: Co
       const fields = data && Object.values(data).find(value => Array.isArray(value));
       setError(typeof data?.detail === 'string' ? data.detail : Array.isArray(fields) ? fields.join(' ') : 'Não foi possível confirmar o envio. Tente novamente.');
     },
+    onSettled: () => {
+      for (const key of ['fiscal-documentos', 'fiscal-totalizadores', 'fiscal-monitor', 'fiscal-inutilizacoes']) {
+        queryClient.invalidateQueries({ queryKey: [key] });
+      }
+    },
   });
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -41,7 +47,7 @@ export default function EnviarXmlContadorModal({ config, onClose }: { config: Co
       <h2 id="send-xml-title" style={{ margin: 0, display: 'flex', gap: 8, alignItems: 'center', fontSize: '1.15rem' }}><Mail size={21} />Enviar XMLs ao contador</h2>
       <button className="btn btn-ghost btn-icon" aria-label="Fechar envio de XMLs" disabled={send.isPending} onClick={onClose}><X size={20} /></button>
     </header>
-    <p id="send-xml-description" style={{ color: 'var(--text-muted)', fontSize: '.88rem', lineHeight: 1.5 }}>As NF-e e NFC-e autorizadas ou canceladas no período de emissão serão compactadas em um arquivo ZIP e enviadas por e-mail.</p>
+    <p id="send-xml-description" style={{ color: 'var(--text-muted)', fontSize: '.88rem', lineHeight: 1.5 }}>Antes do envio, o sistema verifica as notas do período e solicita à SEFAZ a inutilização das numerações com rejeição definitiva. Erros de comunicação e resultados incertos bloqueiam o envio até serem resolvidos. O ZIP inclui notas autorizadas ou canceladas e protocolos de inutilização.</p>
     <form onSubmit={submit}>
       <fieldset disabled={send.isPending} style={{ border: 0, padding: 0, margin: '18px 0' }}>
         <label className="form-label" htmlFor="xml-accountant-email">E-mail do contador</label>
@@ -58,7 +64,7 @@ export default function EnviarXmlContadorModal({ config, onClose }: { config: Co
       {error && <p role="alert" style={{ color: 'var(--accent-red)' }}>{error}</p>}
       <div className="modal-actions">
         <button className="btn btn-ghost" type="button" disabled={send.isPending} onClick={onClose}>Cancelar</button>
-        <button className="btn btn-primary" type="submit" disabled={send.isPending || !config.resend_configurado || invalidPeriod}>{send.isPending ? <><LoaderCircle size={16} className="button-spinner" />Compactando e enviando...</> : <><Mail size={16} />Enviar ZIP por e-mail</>}</button>
+        <button className="btn btn-primary" type="submit" disabled={send.isPending || !config.resend_configurado || invalidPeriod}>{send.isPending ? <><LoaderCircle size={16} className="button-spinner" />Verificando, regularizando e enviando...</> : <><Mail size={16} />Enviar ZIP por e-mail</>}</button>
       </div>
     </form>
   </Modal>;
