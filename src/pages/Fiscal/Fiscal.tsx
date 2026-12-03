@@ -234,9 +234,9 @@ export default function Fiscal() {
       tipo: document.tipo, serie: document.serie,
       ano: new Date(document.created_at).getFullYear(),
       numero_inicial: Number(document.numero), numero_final: Number(document.numero),
-      justificativa: 'Numeração rejeitada sem autorização de uso pela SEFAZ.',
+      justificativa: 'Solicitação de inutilização de numeração de documento rejeitado.',
     } });
-    setReason('Numeração rejeitada sem autorização de uso pela SEFAZ.');
+    setReason('Solicitação de inutilização de numeração de documento rejeitado.');
   };
   const download = async (document: Documento, format: 'xml' | 'pdf') => {
     try {
@@ -406,7 +406,7 @@ export default function Fiscal() {
     <ConfirmModal isOpen={!!action}
       title={action?.kind === 'invalidate' ? 'Confirmar inutilização' : action?.kind === 'cancel' ? 'Cancelar nota fiscal' : action?.kind === 'correct' ? 'Registrar Carta de Correção' : 'Confirmar reenvio'}
       description={action?.kind === 'invalidate'
-        ? `Inutilizar ${action.payload.tipo === 'NFCE' ? 'NFC-e' : 'NF-e'}, série ${action.payload.serie}, ano ${action.payload.ano}, números ${action.payload.numero_inicial} até ${action.payload.numero_final}? A numeração inutilizada não poderá ser usada para emitir nota.`
+        ? `Inutilizar ${action.payload.tipo === 'NFCE' ? 'NFC-e' : 'NF-e'}, série ${action.payload.serie}, ano ${action.payload.ano}, números ${action.payload.numero_inicial} até ${action.payload.numero_final}? Esta solicitação não reenvia a nota. A numeração só será marcada como inutilizada após confirmação da SEFAZ e não poderá ser usada novamente.`
         : action ? `${action.document.tipo_display} nº ${action.document.numero || '—'}, série ${action.document.serie || '—'}. ${action.kind === 'resolve' ? rejectionResolution(action.document).confirmation : action.kind === 'correct' ? 'Descreva a correção. Não é permitido alterar valores, impostos, remetente ou destinatário.' : 'Confirma o cancelamento deste documento na SEFAZ?'}` : ''}
       confirmLabel={action?.kind === 'invalidate' ? 'Confirmar inutilização' : action?.kind === 'cancel' ? 'Cancelar nota' : action?.kind === 'correct' ? 'Registrar correção' : 'Reenviar documento'}
       isDanger={action?.kind === 'invalidate' || action?.kind === 'cancel'}

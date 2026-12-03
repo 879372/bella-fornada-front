@@ -65,6 +65,25 @@ describe('Confirmações fiscais', () => {
     });
   });
 
+  it.each([
+    ['100', 'DigestValue do documento não confere.'],
+    ['', 'Erro HTTP: 503 Service Unavailable'],
+  ])('permite solicitar inutilização em produção sem reenviar a rejeitada (%s)', async (code, message) => {
+    const originalGet = get.getMockImplementation()!;
+    get.mockImplementation(async (url: string) => {
+      if (url === '/fiscal/configuracao/') return { data: { ambiente: 'producao' } };
+      if (url === '/fiscal/documentos/') return { data: { count: 1, results: [{ ...document, ambiente: 'producao', codigo_status: code, mensagem_sefaz: message, pode_inutilizar: true }] } };
+      return originalGet(url);
+    });
+    const user = userEvent.setup(); mount();
+    await user.click(await screen.findByRole('button', { name: 'Inutilizar' }));
+    const modal = screen.getByRole('dialog', { name: 'Confirmar inutilização' });
+    expect(modal).toHaveTextContent('não reenvia a nota');
+    expect(post).not.toHaveBeenCalled();
+    await user.click(within(modal).getByRole('button', { name: 'Confirmar inutilização' }));
+    expect(post).toHaveBeenCalledExactlyOnceWith('/fiscal/inutilizacoes/', expect.objectContaining({ numero_inicial: 123, numero_final: 123 }));
+  });
+
   it('reenvio também aguarda confirmação no modal', async () => {
     const user = userEvent.setup(); mount();
     await user.click(await screen.findByRole('button', { name: 'Resolver e reenviar' }));
