@@ -368,7 +368,7 @@ export default function Fiscal() {
               <span className={`badge ${document.status === 'AUTORIZADA' ? 'badge-green' : document.status === 'INDEFINIDO' ? 'badge-yellow' : ['REJEITADA', 'ERRO'].includes(document.status) ? 'badge-red' : 'badge-yellow'}`}>{document.status_display}</span>
               {document.mensagem_sefaz && <small style={{ display: 'block', color: 'var(--text-muted)', maxWidth: 640 }}>{document.mensagem_sefaz}</small>}
               {['REJEITADA', 'INDEFINIDO', 'ERRO'].includes(document.status) && <small style={{ display: 'flex', gap: 5, alignItems: 'center', color: 'var(--accent-yellow)', marginTop: 5 }}><AlertTriangle size={13} />{resolution.guidance}</small>}
-              {document.status === 'AUTORIZADA' && !document.pode_cancelar && <small style={{ display: 'block', color: '#ef4444' }}>{document.motivo_cancelamento}</small>}
+              {document.status === 'AUTORIZADA' && document.motivo_cancelamento && <small style={{ display: 'block', color: 'var(--text-muted)' }}>{document.motivo_cancelamento}</small>}
             </td>
             <td>{document.ambiente}</td>
             <td style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
@@ -413,6 +413,7 @@ export default function Fiscal() {
       isLoading={actionBusy} confirmDisabled={!!needsReason && reason.trim().length < 15}
       onClose={() => setAction(null)} onConfirm={confirmAction}>
       <p style={{ color: 'var(--text-muted)', marginBottom: 16 }}>Ambiente fiscal: <strong>{(action && 'document' in action ? action.document.ambiente : environment) === 'producao' ? 'PRODUÇÃO — operação com validade fiscal real' : 'HOMOLOGAÇÃO — operação de teste'}</strong></p>
+      {action?.kind === 'cancel' && <p>{action.document.motivo_cancelamento} A nota só será marcada como cancelada após confirmação da SEFAZ.</p>}
       {needsReason && <div style={{ textAlign: 'left', marginBottom: 20 }}>
         <label className="form-label" htmlFor="fiscal-action-reason">{action?.kind === 'correct' ? 'Correção' : 'Justificativa'} (mínimo de 15 caracteres)</label>
         <textarea id="fiscal-action-reason" className="input" rows={4} maxLength={action?.kind === 'correct' ? 1000 : 255} value={reason} disabled={actionBusy} onChange={event => setReason(event.target.value)} />

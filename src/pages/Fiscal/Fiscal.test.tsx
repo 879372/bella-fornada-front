@@ -38,6 +38,30 @@ describe('Confirmações fiscais', () => {
   });
   afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+  it('permite solicitar cancelamento após o prazo e informa que depende da SEFAZ', async () => {
+    const originalGet = get.getMockImplementation()!;
+    get.mockImplementation(async (url: string) => {
+      if (url === '/fiscal/documentos/') return { data: { count: 1, results: [{
+        ...document, status: 'AUTORIZADA', status_display: 'Autorizada',
+        pode_cancelar: true, pode_inutilizar: false,
+        motivo_cancelamento: 'O prazo normal expirou. A solicitação será enviada à Geranet e depende de aceitação da SEFAZ.',
+      }] } };
+      return originalGet(url);
+    });
+    post.mockResolvedValue({ data: { status: 'CANCELADA' } });
+    const user = userEvent.setup(); mount();
+    await user.click(await screen.findByRole('button', { name: 'Cancelar' }));
+    const modal = screen.getByRole('dialog', { name: 'Cancelar nota fiscal' });
+    expect(modal).toHaveTextContent('depende de aceitação da SEFAZ');
+    expect(modal).toHaveTextContent('só será marcada como cancelada após confirmação');
+    expect(post).not.toHaveBeenCalled();
+    await user.type(within(modal).getByLabelText(/Justificativa/), 'Destinatário não identificado na emissão.');
+    await user.click(within(modal).getByRole('button', { name: 'Cancelar nota' }));
+    expect(post).toHaveBeenCalledExactlyOnceWith('/fiscal/documentos/nota-1/cancelar/', {
+      justificativa: 'Destinatário não identificado na emissão.',
+    });
+  });
+
   it('abre a confirmação individual sem transmitir; cancelar preserva a nota', async () => {
     const user = userEvent.setup(); mount();
     await user.click(await screen.findByRole('button', { name: 'Inutilizar' }));
