@@ -120,6 +120,7 @@ export default function Fiscal() {
   const setDocumentsPage = (page: number) => setDocumentFilter('pagina', String(page));
   const [action, setAction] = useState<FiscalAction | null>(null);
   const [showSendXml, setShowSendXml] = useState(false);
+  const [downloadingFiscalFiles, setDownloadingFiscalFiles] = useState(false);
   const [reason, setReason] = useState('');
   const openAction = (next: FiscalAction) => { setReason(''); setAction(next); };
   const [invalidation, setInvalidation] = useState({
@@ -130,6 +131,34 @@ export default function Fiscal() {
     numeroFinal: '',
     justificativa: '',
   });
+
+
+
+  const downloadFiscalFiles = async () => {
+    if (downloadingFiscalFiles) return;
+    setDownloadingFiscalFiles(true);
+    try {
+      const response = await api.post('/fiscal/documentos/baixar-arquivos-contador/', monthRange(selectedMonth), { responseType: 'blob' });
+      const url = URL.createObjectURL(response.data);
+      const anchor = window.document.createElement('a');
+      anchor.href = url;
+      anchor.download = `arquivos-fiscais-${selectedMonth}-${config.data?.ambiente || 'producao'}.zip`;
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast.success('ZIP com os XMLs e o relatório PDF baixado.');
+    } catch (cause) {
+      let message = errorMessage(cause, 'Não foi possível baixar os arquivos fiscais.');
+      if (cause instanceof AxiosError && cause.response?.data instanceof Blob) {
+        try {
+          const payload = JSON.parse(await cause.response.data.text()) as ApiError;
+          if (payload.detail) message = payload.detail;
+        } catch { /* A resposta de erro não continha JSON legível. */ }
+      }
+      toast.error(message);
+    } finally {
+      setDownloadingFiscalFiles(false);
+    }
+  };
 
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: ['fiscal-vendas-elegiveis'] });
@@ -309,7 +338,10 @@ export default function Fiscal() {
   return <div className="animate-in">
     <div className="page-header page-header-row">
       <div><h1 className="page-title">Notas fiscais</h1><p className="page-subtitle">Emissão, reenvio, cancelamento e inutilização de NF-e e NFC-e pela Geranet.</p></div>
-      {canManage && <button className="btn btn-primary" disabled={!config.data} onClick={() => setShowSendXml(true)}><Mail size={17} />Enviar XMLs ao contador</button>}
+      {canManage && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end' }}>
+        <button className="btn btn-ghost" disabled={!config.data || downloadingFiscalFiles} onClick={downloadFiscalFiles}>{downloadingFiscalFiles ? <><RefreshCw size={17} className="button-spinner" />Preparando arquivos...</> : <><Download size={17} />Baixar arquivos</>}</button>
+        <button className="btn btn-primary" disabled={!config.data} onClick={() => setShowSendXml(true)}><Mail size={17} />Enviar XMLs ao contador</button>
+      </div>}
     </div>
 
     <div className="card" style={{ padding: 20, marginBottom: 20 }}>
