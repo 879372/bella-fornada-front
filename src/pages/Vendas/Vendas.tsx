@@ -52,6 +52,8 @@ interface Venda {
   status: 'EM_ABERTO' | 'FINALIZADA' | 'CANCELADA';
   id_externo?: string;
   desconto?: number;
+  /** Finalizada, com itens e ainda sem nota fiscal. */
+  pode_emitir_nfce?: boolean | null;
   itens: VendaItem[];
   pagamentos: VendaPagamento[];
 }
@@ -66,13 +68,26 @@ const formatCurrency = (val: any) => {
   return isNaN(num) ? '0,00' : num.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 };
 
+const MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+const ANOS_NO_FILTRO = 5;
+
+/** Primeiro e último dia do mês (1 a 12), no formato AAAA-MM-DD da API. */
+const periodoDoMes = (mes: number, ano: number) => {
+  const prefixo = `${ano}-${String(mes).padStart(2, '0')}`;
+  return { data_inicio: `${prefixo}-01`, data_fim: `${prefixo}-${new Date(ano, mes, 0).getDate()}` };
+};
+
 export default function Vendas() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
-  // Sem data por padrão: mostra todas as vendas (a API já ordena das mais recentes).
-  const [dateRange, setDateRange] = useState({ start: '', end: '' });
+  const anoAtual = new Date().getFullYear();
+  const mesAtual = String(new Date().getMonth() + 1);
+  // Abre no mês atual; vazio mostra todas as vendas.
+  const [mes, setMes] = useState(mesAtual);
+  const [ano, setAno] = useState(anoAtual);
+  const [semNfce, setSemNfce] = useState(false);
   const [isPrinting, setIsPrinting] = useState(false);
   const [issueConfirmation, setIssueConfirmation] = useState<{ venda: number; tipo: FiscalType } | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
@@ -97,12 +112,12 @@ export default function Vendas() {
   const filterParams = {
     q: searchTerm,
     status: statusFilter || undefined,
-    data_inicio: dateRange.start || undefined,
-    data_fim: dateRange.end || undefined,
+    ...(mes ? periodoDoMes(Number(mes), ano) : {}),
+    sem_nfce: semNfce || undefined,
   };
 
   const lista = usePaginatedList<Venda>(
-    ['vendas', searchTerm, statusFilter, dateRange],
+    ['vendas', filterParams],
     async (page) => {
       const resp = await api.get('/vendas/', {
         params: { ...filterParams, page }
@@ -111,10 +126,10 @@ export default function Vendas() {
     }
   );
   const { items: vendas, isLoading, page, setPage, totalPages, isMobile } = lista;
-  const filtrosAtivos = [searchTerm, dateRange.start, dateRange.end, statusFilter].filter(Boolean).length;
+  const filtrosAtivos = [searchTerm, mes !== mesAtual || ano !== anoAtual, statusFilter, semNfce].filter(Boolean).length;
 
   const totals = useQuery<Record<'total' | 'finalizadas' | 'em_aberto' | 'canceladas', Totals>>({
-    queryKey: ['vendas', 'totalizadores', searchTerm, statusFilter, dateRange],
+    queryKey: ['vendas', 'totalizadores', filterParams],
     queryFn: async () => (await api.get('/vendas/totalizadores/', { params: filterParams })).data,
   });
   const eligible = useQuery<Paginated<VendaElegivel>>({
@@ -139,6 +154,7 @@ export default function Vendas() {
       } else {
         toast.error(data.mensagem_sefaz || `${data.tipo_display} retornou como ${data.status_display}.`);
       }
+      queryClient.invalidateQueries({ queryKey: ['vendas'] });
       queryClient.invalidateQueries({ queryKey: ['fiscal-vendas-elegiveis'] });
       queryClient.invalidateQueries({ queryKey: ['fiscal-documentos'] });
       queryClient.invalidateQueries({ queryKey: ['fiscal-monitor'] });
@@ -149,6 +165,7 @@ export default function Vendas() {
       const detail = error.response?.data?.detail;
       const fieldError = error.response?.data && Object.values(error.response.data).find(value => Array.isArray(value)) as string[] | undefined;
       toast.error(detail || fieldError?.[0] || 'Não foi possível transmitir o documento fiscal.');
+      queryClient.invalidateQueries({ queryKey: ['vendas'] });
       queryClient.invalidateQueries({ queryKey: ['fiscal-vendas-elegiveis'] });
       queryClient.invalidateQueries({ queryKey: ['fiscal-documentos'] });
       queryClient.invalidateQueries({ queryKey: ['fiscal-totalizadores'] });
@@ -185,6 +202,17 @@ export default function Vendas() {
     }
   };
 
+  const botaoTransmitir = (venda: Venda) => venda.pode_emitir_nfce && (
+    <button
+      className="btn btn-primary btn-sm"
+      disabled={emitirDocumento.isPending}
+      onClick={event => { event.stopPropagation(); setIssueConfirmation({ venda: venda.id, tipo: 'NFCE' }); }}
+    >
+      <FileCheck2 size={16} />
+      Transmitir NFC-e
+    </button>
+  );
+
   const getStatusBadge = (status: string) => {
     switch (status) {
       case 'FINALIZADA': return <span className="badge badge-green">Finalizada</span>;
@@ -205,10 +233,10 @@ export default function Vendas() {
         <header className="sales-filters-header">
           <div className="sales-filters-title">
             <span className="sales-filters-icon"><SlidersHorizontal size={20} aria-hidden="true" /></span>
-            <div><h2 id="sales-filters-title">Filtrar vendas</h2><p>{filtrosAtivos ? `${filtrosAtivos} filtro(s) ativo(s)` : 'Consulte por cliente, venda, período ou status'}</p></div>
+            <div><h2 id="sales-filters-title">Filtrar vendas</h2><p>{filtrosAtivos ? `${filtrosAtivos} filtro(s) ativo(s)` : 'Consulte por cliente, venda, mês, status ou nota fiscal'}</p></div>
           </div>
           <div className="sales-filters-actions">
-            <button className="btn btn-ghost btn-sm" disabled={!filtrosAtivos} onClick={() => { setSearchTerm(''); setStatusFilter(''); setDateRange({ start: '', end: '' }); setPage(1); }}><RotateCcw size={15} />Limpar filtros</button>
+            <button className="btn btn-ghost btn-sm" disabled={!filtrosAtivos} onClick={() => { setSearchTerm(''); setStatusFilter(''); setMes(mesAtual); setAno(anoAtual); setSemNfce(false); setPage(1); }}><RotateCcw size={15} />Limpar filtros</button>
             <button className="btn btn-primary btn-sm" disabled={totals.isFetching} onClick={() => queryClient.invalidateQueries({ queryKey: ['vendas'] })}><RefreshCw size={15} className={totals.isFetching ? 'button-spinner' : undefined} />Atualizar</button>
           </div>
         </header>
@@ -220,15 +248,25 @@ export default function Vendas() {
               <input id="sales-search" type="search" className="input" placeholder="Nome do cliente ou # da venda" value={searchTerm} onChange={e => { setSearchTerm(e.target.value); setPage(1); }} />
             </div>
           </div>
-          <div><label className="form-label" htmlFor="sales-date-start">Data inicial</label>
-            <input id="sales-date-start" type="date" className="input" value={dateRange.start} onChange={e => { setDateRange(prev => ({ ...prev, start: e.target.value })); setPage(1); }} />
+          <div><label className="form-label" htmlFor="sales-month">Mês</label>
+            <select id="sales-month" className="input" value={mes} onChange={e => { setMes(e.target.value); setPage(1); }}>
+              <option value="">Todos os meses</option>
+              {MESES.map((nome, indice) => <option key={nome} value={indice + 1}>{nome}</option>)}
+            </select>
           </div>
-          <div><label className="form-label" htmlFor="sales-date-end">Data final</label>
-            <input id="sales-date-end" type="date" className="input" value={dateRange.end} onChange={e => { setDateRange(prev => ({ ...prev, end: e.target.value })); setPage(1); }} />
+          <div><label className="form-label" htmlFor="sales-year">Ano</label>
+            <select id="sales-year" className="input" value={ano} disabled={!mes} onChange={e => { setAno(Number(e.target.value)); setPage(1); }}>
+              {Array.from({ length: ANOS_NO_FILTRO }, (_, indice) => anoAtual - indice).map(opcao => <option key={opcao} value={opcao}>{opcao}</option>)}
+            </select>
           </div>
           <div><label className="form-label" htmlFor="sales-status">Status da venda</label>
             <select id="sales-status" className="input" value={statusFilter} onChange={e => { setStatusFilter(e.target.value); setPage(1); }}>
               <option value="">Todos os status</option><option value="FINALIZADA">Finalizadas</option><option value="CANCELADA">Canceladas</option><option value="EM_ABERTO">Em aberto</option>
+            </select>
+          </div>
+          <div><label className="form-label" htmlFor="sales-invoice">Nota fiscal</label>
+            <select id="sales-invoice" className="input" value={semNfce ? 'SEM_NFCE' : ''} onChange={e => { setSemNfce(e.target.value === 'SEM_NFCE'); setPage(1); }}>
+              <option value="">Todas</option><option value="SEM_NFCE">Sem NFC-e</option>
             </select>
           </div>
         </div>
@@ -267,6 +305,7 @@ export default function Vendas() {
                 <div className="m-card-meta"><span><User size={13} /> {v.cliente_nome || 'Consumidor Final'}</span></div>
                 <div className="m-card-value">R$ {formatCurrency(Number(v.total) - Number(v.desconto || 0))}</div>
               </div>
+              {botaoTransmitir(v)}
             </div>
           ))}
           <InfiniteScroll hasMore={!!lista.hasNextPage} loading={lista.isFetchingNextPage} onLoadMore={lista.fetchNextPage} />
@@ -307,10 +346,13 @@ export default function Vendas() {
                     </td>
                     <td>{getStatusBadge(v.status)}</td>
                     <td style={{ textAlign: 'right' }}>
-                      <button className="btn btn-ghost btn-sm" onClick={() => setSelectedVenda(v)}>
-                        <Eye size={16} />
-                        Detalhes
-                      </button>
+                      <div className="sales-row-actions">
+                        {botaoTransmitir(v)}
+                        <button className="btn btn-ghost btn-sm" onClick={() => setSelectedVenda(v)}>
+                          <Eye size={16} />
+                          Detalhes
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))

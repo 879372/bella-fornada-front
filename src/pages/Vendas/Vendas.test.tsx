@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, useLocation } from 'react-router-dom';
@@ -61,11 +61,19 @@ describe('Histórico único e emissão nos detalhes', () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(<QueryClientProvider client={client}><MemoryRouter><Vendas /></MemoryRouter></QueryClientProvider>);
     expect(await screen.findByText('51 registro(s)')).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('Data inicial'), { target: { value: '2026-11-01' } });
-    fireEvent.change(screen.getByLabelText('Data final'), { target: { value: '2026-11-16' } });
+    const ano = new Date().getFullYear();
+    const mesAtual = String(new Date().getMonth() + 1);
+    expect(screen.getByLabelText('Mês')).toHaveValue(mesAtual);
+    expect(get).toHaveBeenCalledWith('/vendas/totalizadores/', { params: expect.objectContaining({ data_inicio: `${ano}-${mesAtual.padStart(2, '0')}-01` }) });
+    expect(screen.getByRole('button', { name: 'Limpar filtros' })).toBeDisabled();
+    await user.selectOptions(screen.getByLabelText('Mês'), 'Todos os meses');
+    expect(screen.getByLabelText('Ano')).toBeDisabled();
+    await user.selectOptions(screen.getByLabelText('Mês'), 'Novembro');
+    await user.selectOptions(screen.getByLabelText('Ano'), String(ano - 1));
+    await user.selectOptions(screen.getByLabelText('Nota fiscal'), 'Sem NFC-e');
     await user.selectOptions(screen.getByLabelText('Status da venda'), 'CANCELADA');
     await user.type(screen.getByLabelText('Cliente ou número da venda'), 'Ana');
-    const filters = { q: 'Ana', status: 'CANCELADA', data_inicio: '2026-11-01', data_fim: '2026-11-16' };
+    const filters = { q: 'Ana', status: 'CANCELADA', data_inicio: `${ano - 1}-11-01`, data_fim: `${ano - 1}-11-30`, sem_nfce: true };
     await waitFor(() => expect(get).toHaveBeenCalledWith('/vendas/totalizadores/', { params: filters }));
     expect(await within(screen.getByRole('region', { name: 'Totalizadores' })).findByText('2 registro(s)')).toBeInTheDocument();
     const fetchPage = list.mock.lastCall![1];
@@ -74,10 +82,24 @@ describe('Histórico único e emissão nos detalhes', () => {
     await user.click(screen.getByRole('button', { name: 'Limpar filtros' }));
     expect(await screen.findByText('51 registro(s)')).toBeInTheDocument();
     expect(screen.getByLabelText('Cliente ou número da venda')).toHaveValue('');
-    expect(screen.getByLabelText('Data inicial')).toHaveValue('');
-    expect(screen.getByLabelText('Data final')).toHaveValue('');
+    expect(screen.getByLabelText('Mês')).toHaveValue(mesAtual);
+    expect(screen.getByLabelText('Ano')).toHaveValue(String(ano));
+    expect(screen.getByLabelText('Nota fiscal')).toHaveValue('');
     expect(screen.getByLabelText('Status da venda')).toHaveValue('');
     expect(setPage).toHaveBeenCalledWith(1);
+  });
+
+  it('transmite pela tabela somente as vendas sem nota e atualiza a lista', async () => {
+    list.mockReturnValue({ items: [{ ...sale, pode_emitir_nfce: true }, { ...sale, id: 8, pode_emitir_nfce: false }], isLoading: false, page: 1, setPage, totalPages: 1, isMobile: false });
+    const user = userEvent.setup();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    render(<QueryClientProvider client={client}><MemoryRouter><Vendas /></MemoryRouter></QueryClientProvider>);
+    await user.click(screen.getByRole('button', { name: 'Transmitir NFC-e' }));
+    expect(post).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Emitir nota' }));
+    expect(post).toHaveBeenCalledExactlyOnceWith('/fiscal/documentos/emitir/', { venda: 7, tipo: 'NFCE', canal: 'PDV' });
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['vendas'] }));
   });
 
   it('usa a seleção automática do documento ao reimprimir uma venda', async () => {
